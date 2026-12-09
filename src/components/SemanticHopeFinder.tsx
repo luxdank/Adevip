@@ -1,10 +1,7 @@
 import { ArrowRight, AudioLines, Image as ImageIcon, Search, X } from 'lucide-react';
 import React, { useRef, useState } from 'react';
 import type { ChannelId, ContentCatalogItem } from '../data/adevipContent';
-
-interface SemanticResult extends ContentCatalogItem {
-  score: number;
-}
+import { searchSemanticHope, type SemanticSearchResult } from '../services/adevipApi';
 
 interface SemanticHopeFinderProps {
   onSelectResult: (
@@ -24,7 +21,7 @@ export function SemanticHopeFinder({ onSelectResult, onTrackSearch }: SemanticHo
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [results, setResults] = useState<SemanticResult[] | null>(null);
+  const [results, setResults] = useState<SemanticSearchResult[] | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   async function runSearch(searchQuery: string, attachedMedia = mediaFile) {
@@ -38,23 +35,14 @@ export function SemanticHopeFinder({ onSelectResult, onTrackSearch }: SemanticHo
     onTrackSearch();
 
     try {
-      const response = await fetch('/api/semantic-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: searchQuery.trim(),
-          mediaBase64: attachedMedia?.base64,
-          mediaMimeType: attachedMedia?.mimeType,
-          topK: 3,
-        }),
+      const items = await searchSemanticHope({
+        query: searchQuery.trim(),
+        mediaBase64: attachedMedia?.base64,
+        mediaMimeType: attachedMedia?.mimeType,
+        topK: 3,
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Não foi possível buscar agora.');
-      }
-
-      setResults(Array.isArray(data.results) ? data.results : []);
+      setResults(items);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao conectar à busca.');
       setResults(null);

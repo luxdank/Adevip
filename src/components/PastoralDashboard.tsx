@@ -260,6 +260,28 @@ export function PastoralDashboard() {
         </div>
       )}
 
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-3 gap-2.5">
+        <div className="p-3 bg-white border border-[#E5E2DC] rounded-xl space-y-1">
+          <div className="text-[11px] text-[#6B675E]">Cliques totais</div>
+          <div className="font-mono-tabular text-xl font-semibold text-[#181816]">
+            {totalClicks}
+          </div>
+        </div>
+        <div className="p-3 bg-white border border-[#E5E2DC] rounded-xl space-y-1">
+          <div className="text-[11px] text-[#6B675E]">Pedidos de oração</div>
+          <div className="font-mono-tabular text-xl font-semibold text-[#181816]">
+            {requests.length}
+          </div>
+        </div>
+        <div className="p-3 bg-white border border-[#E5E2DC] rounded-xl space-y-1">
+          <div className="text-[11px] text-[#6B675E]">Quero aceitar Jesus</div>
+          <div className="font-mono-tabular text-xl font-semibold text-[#1B4D3E]">
+            {decisions.length}
+          </div>
+        </div>
+      </div>
+
       <div className="space-y-3">
         <div className="flex items-center justify-between text-xs">
           <span className="font-semibold text-[#181816] inline-flex items-center gap-1.5">
@@ -288,8 +310,8 @@ export function PastoralDashboard() {
                   </div>
                   <div className="h-1.5 bg-[#EFECE4] rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-[#1B4D3E] rounded-full"
-                      style={{ width: `${Math.max(4, pct)}%` }}
+                      className="h-full bg-[#1B4D3E] rounded-full transition-all"
+                      style={{ width: m.count > 0 ? `${Math.max(4, pct)}%` : '0%' }}
                     />
                   </div>
                 </div>
@@ -318,6 +340,14 @@ export function PastoralDashboard() {
                   <span>
                     <strong className="text-[#181816]">{dec.name}</strong> · Bairro:{' '}
                     {dec.neighborhood} · {dec.status === 'new' ? 'Novo' : 'Contatado'}
+                    {dec.createdAt
+                      ? ` · ${new Date(dec.createdAt).toLocaleDateString('pt-BR', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}`
+                      : ''}
                   </span>
                   <span className="font-mono-tabular text-[#1B4D3E] font-medium">
                     {dec.whatsapp}
@@ -385,6 +415,14 @@ export function PastoralDashboard() {
                   <span>
                     <strong className="text-[#181816]">{req.displayName}</strong> ·{' '}
                     {STATUS_LABELS[req.status]}
+                    {req.createdAt
+                      ? ` · ${new Date(req.createdAt).toLocaleDateString('pt-BR', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}`
+                      : ''}
                   </span>
                 </div>
                 <p className="text-xs text-[#2D2B28] leading-relaxed whitespace-pre-wrap">

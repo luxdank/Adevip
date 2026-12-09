@@ -39,7 +39,7 @@ export function ChurchVisitSheet({ onTrackChannel }: ChurchVisitSheetProps) {
         href={ADEVIP_LINKS.mapsUrl}
         target="_blank"
         rel="noopener noreferrer"
-        onClick={() => onTrackChannel('conhecer_igreja')}
+        onClick={() => onTrackChannel('google_maps')}
         className="w-full min-h-[48px] px-5 py-3 bg-[#1B4D3E] hover:bg-[#153E32] text-white text-sm font-semibold rounded-xl transition-colors inline-flex items-center justify-center gap-2"
       >
         <MapPin className="w-4 h-4" aria-hidden="true" />

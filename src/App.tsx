@@ -256,7 +256,7 @@ export default function App() {
             handleTrackChannel('pedido_oracao');
             setActiveModal('oracao');
           }}
-          onAcceptStepViewed={() => handleTrackChannel('conhecer_jesus')}
+          onAcceptStepViewed={() => handleTrackChannel('quero_aceitar_jesus')}
         />
       </BioSheetModal>
 

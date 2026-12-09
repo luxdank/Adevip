@@ -101,26 +101,42 @@ export interface PastoralMemberRecord {
   createdAt: Timestamp | null;
 }
 
-const CHANNEL_LABELS: Record<ChannelId, string> = {
+type FirestoreChannelId =
+  | 'conhecer_jesus'
+  | 'pedido_oracao'
+  | 'conhecer_igreja'
+  | 'youtube_mensagens'
+  | 'whatsapp_equipe'
+  | 'instagram_adevip'
+  | 'busca_semantica';
+
+const CHANNEL_LABELS: Record<FirestoreChannelId, string> = {
   conhecer_jesus: '01. Quero conhecer Jesus',
   pedido_oracao: '02. Preciso de oração',
-  conhecer_igreja: '03. Quero conhecer a igreja',
-  youtube_mensagens: '04. Mensagens no YouTube',
-  whatsapp_equipe: '05. Falar pelo WhatsApp',
+  conhecer_igreja: '03. Como chegar na ADEVIP',
+  youtube_mensagens: '04. Quero assistir às mensagens',
+  whatsapp_equipe: 'WhatsApp da Equipe',
   instagram_adevip: 'Instagram ADEVIP',
   busca_semantica: 'Busca Semântica (Esperança)',
 };
 
+function toFirestoreChannelId(channelId: ChannelId): FirestoreChannelId {
+  if (channelId === 'quero_aceitar_jesus') return 'conhecer_jesus';
+  if (channelId === 'google_maps') return 'conhecer_igreja';
+  return channelId;
+}
+
 export async function recordPathwayClick(channelId: ChannelId): Promise<void> {
-  const path = `clickMetrics/${channelId}`;
-  const ref = doc(db, 'clickMetrics', channelId);
+  const firestoreChannel = toFirestoreChannelId(channelId);
+  const path = `clickMetrics/${firestoreChannel}`;
+  const ref = doc(db, 'clickMetrics', firestoreChannel);
   try {
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists()) {
         tx.set(ref, {
-          channelId,
-          label: CHANNEL_LABELS[channelId],
+          channelId: firestoreChannel,
+          label: CHANNEL_LABELS[firestoreChannel],
           count: 1,
           updatedAt: serverTimestamp(),
         });

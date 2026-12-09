@@ -15,7 +15,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '10mb' }));
 
@@ -62,8 +62,10 @@ interface StoreData {
 
 const CHANNEL_LABELS: Record<ChannelId, string> = {
   conhecer_jesus: '01. Quero conhecer Jesus',
+  quero_aceitar_jesus: 'Botão: Quero aceitar Jesus',
   pedido_oracao: '02. Preciso de oração',
   conhecer_igreja: '03. Como chegar na ADEVIP',
+  google_maps: 'Rota no Google Maps',
   youtube_mensagens: '04. Quero assistir às mensagens',
   whatsapp_equipe: 'WhatsApp da Equipe',
   instagram_adevip: 'Instagram ADEVIP',
@@ -93,7 +95,9 @@ function writeStore(data: StoreData): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  fs.writeFileSync(STORE_FILE, JSON.stringify(data, null, 2), 'utf-8');
+  const tempFile = `${STORE_FILE}.tmp`;
+  fs.writeFileSync(tempFile, JSON.stringify(data, null, 2), 'utf-8');
+  fs.renameSync(tempFile, STORE_FILE);
 }
 
 // Restricted Access Auth (SHA-256 password check + HMAC-SHA256 bearer token)
@@ -372,7 +376,18 @@ app.post('/api/restricted/verify', (req, res) => {
 // Restricted dashboard endpoints (require signed token)
 app.get('/api/restricted/dashboard', requireRestrictedAuth, (_req, res) => {
   const store = readStore();
-  const metrics = Object.values(store.clickMetrics).sort((a, b) => b.count - a.count);
+  const metrics: ClickMetricRecord[] = (Object.keys(CHANNEL_LABELS) as ChannelId[])
+    .map((channelId) => {
+      const existing = store.clickMetrics[channelId];
+      return {
+        channelId,
+        label: CHANNEL_LABELS[channelId],
+        count: existing?.count ?? 0,
+        updatedAt: existing?.updatedAt ?? '',
+      };
+    })
+    .sort((a, b) => b.count - a.count);
+
   res.json({
     metrics,
     prayerRequests: store.prayerRequests,
@@ -518,6 +533,32 @@ app.post('/api/semantic-search', async (req, res) => {
     const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
     res.status(status).json({ error: message });
   }
+});
+
+// Ensure unknown /api/* routes always return JSON instead of HTML
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'Rota da API não encontrada.' });
+});
+
+// Ensure Express middleware errors (e.g. malformed JSON body or 413 payload) return JSON
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  if (req.path.startsWith('/api/')) {
+    const status =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? ((err as { status: number }).status)
+        : 500;
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Erro interno no servidor.';
+    res.status(status).json({ error: message });
+    return;
+  }
+  next(err);
 });
 
 async function startServer() {

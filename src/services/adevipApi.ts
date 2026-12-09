@@ -1,4 +1,9 @@
-import type { ChannelId } from '../data/adevipContent';
+import type { ChannelId, ContentCatalogItem } from '../data/adevipContent';
+import {
+  recordPathwayClick as firestoreRecordClick,
+  submitFaithDecision as firestoreSubmitFaithDecision,
+  submitPrayerRequest as firestoreSubmitPrayerRequest,
+} from './firestoreService';
 
 export type PrayerStatus = 'new' | 'praying' | 'contacted';
 export type FaithDecisionStatus = 'new' | 'contacted';
@@ -37,22 +42,96 @@ export interface RestrictedDashboardData {
   faithDecisions: FaithDecisionRecord[];
 }
 
-async function parseJsonSafe<T>(response: Response): Promise<T> {
+export interface SemanticSearchResult extends ContentCatalogItem {
+  score: number;
+}
+
+interface ParsedResponse<T> {
+  ok: boolean;
+  status: number;
+  isJson: boolean;
+  data: T;
+}
+
+async function fetchJsonSafe<T>(
+  input: string,
+  init?: RequestInit,
+  retriesLeft = 1
+): Promise<ParsedResponse<T>> {
+  let response: Response;
+  try {
+    response = await fetch(input, init);
+  } catch {
+    if (retriesLeft > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      return fetchJsonSafe<T>(input, init, retriesLeft - 1);
+    }
+    throw new Error('Falha de conexão com o servidor. Verifique sua internet e tente novamente.');
+  }
+
   const raw = await response.text();
-  if (!raw) return {} as T;
-  return JSON.parse(raw) as T;
+  const trimmed = raw.trim();
+  const looksLikeJson = trimmed.startsWith('{') || trimmed.startsWith('[');
+
+  if (looksLikeJson) {
+    try {
+      const data = JSON.parse(trimmed) as T;
+      return { ok: response.ok, status: response.status, isJson: true, data };
+    } catch {
+      // Fall through to non-JSON error handling
+    }
+  }
+
+  // Non-JSON response (e.g. proxy 404/502/503 HTML or "The page could not be found" during cold start/restart)
+  if (retriesLeft > 0 && (response.status >= 500 || response.status === 404 || response.status === 0)) {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    return fetchJsonSafe<T>(input, init, retriesLeft - 1);
+  }
+
+  if (!trimmed && response.ok) {
+    return { ok: true, status: response.status, isJson: true, data: {} as T };
+  }
+
+  const err = new Error(
+    'Servidor temporariamente indisponível ou reiniciando. Aguarde alguns segundos e tente novamente.'
+  ) as Error & { status?: number };
+  err.status = response.status;
+  throw err;
 }
 
 export async function recordPathwayClick(channelId: ChannelId): Promise<void> {
-  try {
-    await fetch('/api/clicks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ channelId }),
-    });
-  } catch {
-    // Non-blocking for user navigation
+  const apiWrite = fetch('/api/clicks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channelId }),
+    keepalive: true,
+  }).catch(() => undefined);
+
+  const firestoreWrite = firestoreRecordClick(channelId).catch(() => undefined);
+
+  await Promise.allSettled([apiWrite, firestoreWrite]);
+}
+
+export async function searchSemanticHope(input: {
+  query: string;
+  mediaBase64?: string;
+  mediaMimeType?: string;
+  topK?: number;
+}): Promise<SemanticSearchResult[]> {
+  const { ok, data } = await fetchJsonSafe<{
+    results?: SemanticSearchResult[];
+    error?: string;
+  }>('/api/semantic-search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+
+  if (!ok) {
+    throw new Error(data.error || 'Não foi possível buscar agora.');
   }
+
+  return Array.isArray(data.results) ? data.results : [];
 }
 
 export async function submitPrayerRequest(input: {
@@ -60,16 +139,31 @@ export async function submitPrayerRequest(input: {
   message: string;
   consentAccepted: boolean;
 }): Promise<string> {
-  const response = await fetch('/api/prayer-requests', {
+  const apiPromise = fetchJsonSafe<{ id?: string; error?: string }>('/api/prayer-requests', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
-  const data = await parseJsonSafe<{ id?: string; error?: string }>(response);
-  if (!response.ok || !data.id) {
-    throw new Error(data.error || 'Não foi possível enviar seu pedido agora.');
+  const firestorePromise = firestoreSubmitPrayerRequest(input);
+
+  const [apiResult, firestoreResult] = await Promise.allSettled([apiPromise, firestorePromise]);
+
+  if (apiResult.status === 'fulfilled' && apiResult.value.ok && apiResult.value.data.id) {
+    return apiResult.value.data.id;
   }
-  return data.id;
+
+  if (firestoreResult.status === 'fulfilled' && firestoreResult.value) {
+    return firestoreResult.value;
+  }
+
+  if (apiResult.status === 'fulfilled' && apiResult.value.data.error) {
+    throw new Error(apiResult.value.data.error);
+  }
+  if (apiResult.status === 'rejected' && apiResult.reason instanceof Error) {
+    throw apiResult.reason;
+  }
+
+  throw new Error('Não foi possível enviar seu pedido agora.');
 }
 
 export async function submitFaithDecision(input: {
@@ -78,43 +172,60 @@ export async function submitFaithDecision(input: {
   neighborhood: string;
   consentAccepted: boolean;
 }): Promise<string> {
-  const response = await fetch('/api/faith-decisions', {
+  const apiPromise = fetchJsonSafe<{ id?: string; error?: string }>('/api/faith-decisions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
-  const data = await parseJsonSafe<{ id?: string; error?: string }>(response);
-  if (!response.ok || !data.id) {
-    throw new Error(data.error || 'Não foi possível enviar seu cadastro agora.');
+  const firestorePromise = firestoreSubmitFaithDecision(input);
+
+  const [apiResult, firestoreResult] = await Promise.allSettled([apiPromise, firestorePromise]);
+
+  if (apiResult.status === 'fulfilled' && apiResult.value.ok && apiResult.value.data.id) {
+    return apiResult.value.data.id;
   }
-  return data.id;
+
+  if (firestoreResult.status === 'fulfilled' && firestoreResult.value) {
+    return firestoreResult.value;
+  }
+
+  if (apiResult.status === 'fulfilled' && apiResult.value.data.error) {
+    throw new Error(apiResult.value.data.error);
+  }
+  if (apiResult.status === 'rejected' && apiResult.reason instanceof Error) {
+    throw apiResult.reason;
+  }
+
+  throw new Error('Não foi possível enviar seu cadastro agora.');
 }
 
 export async function verifyRestrictedPassword(password: string): Promise<string> {
-  const response = await fetch('/api/restricted/verify', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
-  });
-  const data = await parseJsonSafe<{ unlocked?: boolean; token?: string; error?: string }>(
-    response
+  const { ok, data } = await fetchJsonSafe<{ unlocked?: boolean; token?: string; error?: string }>(
+    '/api/restricted/verify',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    }
   );
-  if (!response.ok || !data.unlocked || !data.token) {
+  if (!ok || !data.unlocked || !data.token) {
     throw new Error(data.error || 'Senha incorreta.');
   }
   return data.token;
 }
 
 export async function fetchRestrictedDashboard(token: string): Promise<RestrictedDashboardData> {
-  const response = await fetch('/api/restricted/dashboard', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  const data = await parseJsonSafe<RestrictedDashboardData & { error?: string }>(response);
-  if (!response.ok) {
+  const { ok, status, data } = await fetchJsonSafe<RestrictedDashboardData & { error?: string }>(
+    '/api/restricted/dashboard',
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+  if (!ok) {
     const err = new Error(data.error || 'Erro ao carregar dados do Acesso Restrito.') as Error & {
       status?: number;
     };
-    err.status = response.status;
+    err.status = status;
     throw err;
   }
   return {
@@ -129,27 +240,33 @@ export async function updatePrayerRequestStatus(
   id: string,
   status: PrayerStatus
 ): Promise<void> {
-  const response = await fetch(`/api/restricted/prayer-requests/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  const { ok, data } = await fetchJsonSafe<{ error?: string }>(
+    `/api/restricted/prayer-requests/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ status }),
     },
-    body: JSON.stringify({ status }),
-  });
-  if (!response.ok) {
-    const data = await parseJsonSafe<{ error?: string }>(response);
+    0
+  );
+  if (!ok) {
     throw new Error(data.error || 'Erro ao atualizar pedido.');
   }
 }
 
 export async function deletePrayerRequest(token: string, id: string): Promise<void> {
-  const response = await fetch(`/api/restricted/prayer-requests/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!response.ok) {
-    const data = await parseJsonSafe<{ error?: string }>(response);
+  const { ok, data } = await fetchJsonSafe<{ error?: string }>(
+    `/api/restricted/prayer-requests/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    0
+  );
+  if (!ok) {
     throw new Error(data.error || 'Erro ao arquivar pedido.');
   }
 }
@@ -159,27 +276,33 @@ export async function updateFaithDecisionStatus(
   id: string,
   status: FaithDecisionStatus
 ): Promise<void> {
-  const response = await fetch(`/api/restricted/faith-decisions/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  const { ok, data } = await fetchJsonSafe<{ error?: string }>(
+    `/api/restricted/faith-decisions/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ status }),
     },
-    body: JSON.stringify({ status }),
-  });
-  if (!response.ok) {
-    const data = await parseJsonSafe<{ error?: string }>(response);
+    0
+  );
+  if (!ok) {
     throw new Error(data.error || 'Erro ao atualizar cadastro.');
   }
 }
 
 export async function deleteFaithDecision(token: string, id: string): Promise<void> {
-  const response = await fetch(`/api/restricted/faith-decisions/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!response.ok) {
-    const data = await parseJsonSafe<{ error?: string }>(response);
+  const { ok, data } = await fetchJsonSafe<{ error?: string }>(
+    `/api/restricted/faith-decisions/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    0
+  );
+  if (!ok) {
     throw new Error(data.error || 'Erro ao arquivar cadastro.');
   }
 }
