@@ -1,11 +1,15 @@
 import { GoogleGenAI } from '@google/genai';
 import crypto from 'crypto';
 import 'dotenv/config';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { ADEVIP_KNOWLEDGE_CATALOG, type ContentCatalogItem } from './src/data/adevipContent.ts';
+import {
+  ADEVIP_KNOWLEDGE_CATALOG,
+  type ChannelId,
+  type ContentCatalogItem,
+} from './src/data/adevipContent.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +19,139 @@ const PORT = 3000;
 
 app.use(express.json({ limit: '10mb' }));
 
+// Persistent server-side data store
+const DATA_DIR = path.resolve(__dirname, 'data');
+const STORE_FILE = path.join(DATA_DIR, 'adevip-store.json');
+
+type PrayerStatus = 'new' | 'praying' | 'contacted';
+type FaithDecisionStatus = 'new' | 'contacted';
+
+interface ClickMetricRecord {
+  channelId: ChannelId;
+  label: string;
+  count: number;
+  updatedAt: string;
+}
+
+interface PrayerRequestRecord {
+  id: string;
+  displayName: string;
+  message: string;
+  status: PrayerStatus;
+  consentAccepted: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+interface FaithDecisionRecord {
+  id: string;
+  name: string;
+  whatsapp: string;
+  neighborhood: string;
+  status: FaithDecisionStatus;
+  consentAccepted: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+interface StoreData {
+  clickMetrics: Record<string, ClickMetricRecord>;
+  prayerRequests: PrayerRequestRecord[];
+  faithDecisions: FaithDecisionRecord[];
+}
+
+const CHANNEL_LABELS: Record<ChannelId, string> = {
+  conhecer_jesus: '01. Quero conhecer Jesus',
+  pedido_oracao: '02. Preciso de oração',
+  conhecer_igreja: '03. Como chegar na ADEVIP',
+  youtube_mensagens: '04. Quero assistir às mensagens',
+  whatsapp_equipe: 'WhatsApp da Equipe',
+  instagram_adevip: 'Instagram ADEVIP',
+  busca_semantica: 'Busca Semântica (Esperança)',
+};
+
+const VALID_CHANNELS = new Set<string>(Object.keys(CHANNEL_LABELS));
+
+function readStore(): StoreData {
+  try {
+    if (!fs.existsSync(STORE_FILE)) {
+      return { clickMetrics: {}, prayerRequests: [], faithDecisions: [] };
+    }
+    const raw = fs.readFileSync(STORE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<StoreData>;
+    return {
+      clickMetrics: parsed.clickMetrics ?? {},
+      prayerRequests: Array.isArray(parsed.prayerRequests) ? parsed.prayerRequests : [],
+      faithDecisions: Array.isArray(parsed.faithDecisions) ? parsed.faithDecisions : [],
+    };
+  } catch {
+    return { clickMetrics: {}, prayerRequests: [], faithDecisions: [] };
+  }
+}
+
+function writeStore(data: StoreData): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  fs.writeFileSync(STORE_FILE, JSON.stringify(data, null, 2), 'utf-8');
+}
+
+// Restricted Access Auth (SHA-256 password check + HMAC-SHA256 bearer token)
+const DEFAULT_RESTRICTED_HASH =
+  'b18f0defb0aebca90eb444b4644f94db66996b38501614898c356152e83d7078';
+const TOKEN_SIGNING_SECRET =
+  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const failedAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function signRestrictedToken(): string {
+  const payload = Buffer.from(
+    JSON.stringify({ scope: 'restricted', exp: Date.now() + TOKEN_TTL_MS })
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', TOKEN_SIGNING_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyRestrictedToken(token: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', TOKEN_SIGNING_SECRET)
+    .update(payload)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return false;
+  }
+
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as {
+      scope?: string;
+      exp?: number;
+    };
+    return decoded.scope === 'restricted' && typeof decoded.exp === 'number' && decoded.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function requireRestrictedAuth(req: Request, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization ?? '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token || !verifyRestrictedToken(token)) {
+    res.status(401).json({ error: 'Sessão expirada ou não autorizada. Digite a senha novamente.' });
+    return;
+  }
+  next();
+}
+
+// Gemini client & semantic catalog cache
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -91,14 +228,109 @@ async function ensureCatalogEmbeddings(ai: GoogleGenAI): Promise<CatalogEmbeddin
   }
 }
 
+// Health check
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'adevip-2027' });
 });
 
-const DEFAULT_RESTRICTED_HASH =
-  'b18f0defb0aebca90eb444b4644f94db66996b38501614898c356152e83d7078';
-const failedAttempts = new Map<string, { count: number; resetAt: number }>();
+// Public click tracking
+app.post('/api/clicks', (req, res) => {
+  const channelId = typeof req.body?.channelId === 'string' ? req.body.channelId.trim() : '';
+  if (!VALID_CHANNELS.has(channelId)) {
+    res.status(400).json({ error: 'Canal inválido.' });
+    return;
+  }
 
+  const typedId = channelId as ChannelId;
+  const store = readStore();
+  const prev = store.clickMetrics[typedId];
+  store.clickMetrics[typedId] = {
+    channelId: typedId,
+    label: CHANNEL_LABELS[typedId],
+    count: (prev?.count ?? 0) + 1,
+    updatedAt: new Date().toISOString(),
+  };
+  writeStore(store);
+  res.json({ ok: true });
+});
+
+// Public prayer request creation
+app.post('/api/prayer-requests', (req, res) => {
+  const displayName =
+    typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 80) : '';
+  const message =
+    typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 1000) : '';
+  const consentAccepted = req.body?.consentAccepted === true;
+
+  if (!displayName) {
+    res.status(400).json({ error: 'Informe seu nome ou marque envio anônimo.' });
+    return;
+  }
+  if (message.length < 5) {
+    res.status(400).json({ error: 'Escreva seu pedido de oração com pelo menos 5 caracteres.' });
+    return;
+  }
+  if (!consentAccepted) {
+    res.status(400).json({ error: 'Confirme o aviso de privacidade para enviar seu pedido.' });
+    return;
+  }
+
+  const id = `pr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const store = readStore();
+  store.prayerRequests.unshift({
+    id,
+    displayName,
+    message,
+    status: 'new',
+    consentAccepted: true,
+    createdAt: new Date().toISOString(),
+  });
+  writeStore(store);
+  res.status(201).json({ id });
+});
+
+// Public faith decision registration ("Quero aceitar Jesus")
+app.post('/api/faith-decisions', (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
+  const whatsapp =
+    typeof req.body?.whatsapp === 'string' ? req.body.whatsapp.trim().slice(0, 32) : '';
+  const neighborhood =
+    typeof req.body?.neighborhood === 'string' ? req.body.neighborhood.trim().slice(0, 80) : '';
+  const consentAccepted = req.body?.consentAccepted === true;
+
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Informe seu nome.' });
+    return;
+  }
+  if (whatsapp.length < 8) {
+    res.status(400).json({ error: 'Informe um WhatsApp válido com DDD.' });
+    return;
+  }
+  if (neighborhood.length < 2) {
+    res.status(400).json({ error: 'Informe seu bairro.' });
+    return;
+  }
+  if (!consentAccepted) {
+    res.status(400).json({ error: 'Confirme que concorda em receber o contato pastoral.' });
+    return;
+  }
+
+  const id = `fd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const store = readStore();
+  store.faithDecisions.unshift({
+    id,
+    name,
+    whatsapp,
+    neighborhood,
+    status: 'new',
+    consentAccepted: true,
+    createdAt: new Date().toISOString(),
+  });
+  writeStore(store);
+  res.status(201).json({ id });
+});
+
+// Restricted access password verification
 app.post('/api/restricted/verify', (req, res) => {
   const clientIp = req.ip || 'unknown';
   const now = Date.now();
@@ -108,7 +340,7 @@ app.post('/api/restricted/verify', (req, res) => {
     return;
   }
 
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
   if (!password) {
     res.status(400).json({ error: 'Informe a senha de acesso restrito.' });
     return;
@@ -123,7 +355,8 @@ app.post('/api/restricted/verify', (req, res) => {
 
   if (providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf)) {
     failedAttempts.delete(clientIp);
-    res.json({ unlocked: true });
+    const token = signRestrictedToken();
+    res.json({ unlocked: true, token });
     return;
   }
 
@@ -136,6 +369,82 @@ app.post('/api/restricted/verify', (req, res) => {
   res.status(401).json({ error: 'Senha incorreta.' });
 });
 
+// Restricted dashboard endpoints (require signed token)
+app.get('/api/restricted/dashboard', requireRestrictedAuth, (_req, res) => {
+  const store = readStore();
+  const metrics = Object.values(store.clickMetrics).sort((a, b) => b.count - a.count);
+  res.json({
+    metrics,
+    prayerRequests: store.prayerRequests,
+    faithDecisions: store.faithDecisions,
+  });
+});
+
+app.patch('/api/restricted/prayer-requests/:id', requireRestrictedAuth, (req, res) => {
+  const id = req.params.id;
+  const status = req.body?.status;
+  if (status !== 'new' && status !== 'praying' && status !== 'contacted') {
+    res.status(400).json({ error: 'Status inválido.' });
+    return;
+  }
+
+  const store = readStore();
+  const idx = store.prayerRequests.findIndex((item) => item.id === id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Pedido não encontrado.' });
+    return;
+  }
+
+  store.prayerRequests[idx] = {
+    ...store.prayerRequests[idx],
+    status,
+    updatedAt: new Date().toISOString(),
+  };
+  writeStore(store);
+  res.json({ ok: true });
+});
+
+app.delete('/api/restricted/prayer-requests/:id', requireRestrictedAuth, (req, res) => {
+  const id = req.params.id;
+  const store = readStore();
+  store.prayerRequests = store.prayerRequests.filter((item) => item.id !== id);
+  writeStore(store);
+  res.json({ ok: true });
+});
+
+app.patch('/api/restricted/faith-decisions/:id', requireRestrictedAuth, (req, res) => {
+  const id = req.params.id;
+  const status = req.body?.status;
+  if (status !== 'new' && status !== 'contacted') {
+    res.status(400).json({ error: 'Status inválido.' });
+    return;
+  }
+
+  const store = readStore();
+  const idx = store.faithDecisions.findIndex((item) => item.id === id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Cadastro não encontrado.' });
+    return;
+  }
+
+  store.faithDecisions[idx] = {
+    ...store.faithDecisions[idx],
+    status,
+    updatedAt: new Date().toISOString(),
+  };
+  writeStore(store);
+  res.json({ ok: true });
+});
+
+app.delete('/api/restricted/faith-decisions/:id', requireRestrictedAuth, (req, res) => {
+  const id = req.params.id;
+  const store = readStore();
+  store.faithDecisions = store.faithDecisions.filter((item) => item.id !== id);
+  writeStore(store);
+  res.json({ ok: true });
+});
+
+// Semantic & multimodal search
 interface SemanticSearchBody {
   query?: string;
   mediaBase64?: string;

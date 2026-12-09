@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowRight, CheckCircle2, HeartHandshake, Lock, Send } from 'lucide-react';
 import React, { useState } from 'react';
 import { GOSPEL_STEPS } from '../data/adevipContent';
-import { submitFaithDecision } from '../services/firestoreService';
+import { submitFaithDecision } from '../services/adevipApi';
 
 interface GospelWalkthroughProps {
   onGoToPrayer: () => void;

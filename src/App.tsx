@@ -22,7 +22,7 @@ import {
   type ChannelId,
   type ConnectionPathway,
 } from './data/adevipContent';
-import { recordPathwayClick } from './services/firestoreService';
+import { recordPathwayClick } from './services/adevipApi';
 
 type ActiveModal = null | 'evangelho' | 'oracao' | 'igreja' | 'equipe';
 

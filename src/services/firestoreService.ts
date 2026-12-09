@@ -5,7 +5,6 @@ import {
   getDoc,
   getDocs,
   limit,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -177,12 +176,14 @@ export async function checkIsPastoralAuthorized(uid: string, email: string | nul
 export async function fetchPrayerRequests(): Promise<PrayerRequestRecord[]> {
   const path = 'prayerRequests';
   try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
+    const q = query(collection(db, path), limit(50));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<PrayerRequestRecord, 'id'>),
-    }));
+    return snap.docs
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<PrayerRequestRecord, 'id'>),
+      }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -292,12 +293,14 @@ export async function submitFaithDecision(input: FaithDecisionInput): Promise<st
 export async function fetchFaithDecisions(): Promise<FaithDecisionRecord[]> {
   const path = 'faithDecisions';
   try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
+    const q = query(collection(db, path), limit(50));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<FaithDecisionRecord, 'id'>),
-    }));
+    return snap.docs
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<FaithDecisionRecord, 'id'>),
+      }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }

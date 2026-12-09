@@ -1,6 +1,6 @@
 import { CheckCircle2, Lock, Send } from 'lucide-react';
 import React, { useState } from 'react';
-import { submitPrayerRequest } from '../services/firestoreService';
+import { submitPrayerRequest } from '../services/adevipApi';
 
 export function PrayerRequestSection() {
   const [displayName, setDisplayName] = useState('');
