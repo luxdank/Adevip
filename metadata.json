@@ -1,0 +1,6 @@
+{
+  "name": "ADEVIP 2027 — Conheça Jesus",
+  "description": "Página de conexão, evangelização, pedidos de oração confidenciais e busca semântica da ADEVIP Vale do Ipê.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

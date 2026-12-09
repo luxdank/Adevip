@@ -1,0 +1,167 @@
+{
+  "entities": {
+    "PrayerRequest": {
+      "title": "PrayerRequest",
+      "description": "Confidential prayer request submitted by a visitor, accessible strictly to the authorized pastoral team.",
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "type": "string",
+          "description": "Visitor first name or 'Anônimo'",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["salvacao", "saude", "familia", "paz", "agradecimento", "outro"],
+          "description": "Prayer topic category"
+        },
+        "message": {
+          "type": "string",
+          "description": "Prayer request details",
+          "minLength": 5,
+          "maxLength": 1000
+        },
+        "contactMethod": {
+          "type": "string",
+          "enum": ["none", "whatsapp"],
+          "description": "Whether the person requested follow-up"
+        },
+        "contactValue": {
+          "type": "string",
+          "description": "Optional WhatsApp number if follow-up was requested",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "praying", "contacted"],
+          "description": "Pastoral care workflow status"
+        },
+        "consentAccepted": {
+          "type": "boolean",
+          "description": "Explicit privacy notice acceptance"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of pastoral update"
+        }
+      },
+      "required": ["displayName", "message", "status", "consentAccepted", "createdAt"]
+    },
+    "ClickMetric": {
+      "title": "ClickMetric",
+      "description": "Aggregated click counter per evangelization or connection pathway.",
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "type": "string",
+          "pattern": "^[a-z0-9_\\-]+$",
+          "maxLength": 64
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "count": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["channelId", "label", "count", "updatedAt"]
+    },
+    "FaithDecision": {
+      "title": "FaithDecision",
+      "description": "Registration of a visitor who clicked 'Quero aceitar Jesus', containing name, WhatsApp, and neighborhood for pastoral follow-up.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "whatsapp": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32
+        },
+        "neighborhood": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "contacted"]
+        },
+        "consentAccepted": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "whatsapp", "neighborhood", "status", "consentAccepted", "createdAt"]
+    },
+    "PastoralMember": {
+      "title": "PastoralMember",
+      "description": "Authorized pastoral team member allowed to view confidential prayer requests and click metrics.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["pastor", "intercessor"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/prayerRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PrayerRequest" },
+      "description": "Confidential prayer requests submitted by visitors. Write-only create for visitors; read/update/delete restricted to pastoral team."
+    },
+    "/faithDecisions/{decisionId}": {
+      "schema": { "$ref": "#/entities/FaithDecision" },
+      "description": "Registrations from visitors who chose 'Quero aceitar Jesus'. Write-only create; read/update/delete restricted to pastoral team."
+    },
+    "/clickMetrics/{channelId}": {
+      "schema": { "$ref": "#/entities/ClickMetric" },
+      "description": "Aggregated click counters for each connection pathway. Increment-by-1 allowed; reads restricted to pastoral team."
+    },
+    "/pastoralTeam/{memberId}": {
+      "schema": { "$ref": "#/entities/PastoralMember" },
+      "description": "Authorized pastoral team members managed by the bootstrapped admin."
+    }
+  }
+}
