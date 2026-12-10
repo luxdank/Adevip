@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
@@ -268,11 +267,12 @@ function hasUsableGeminiKey(): boolean {
   return Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
 }
 
-function getGeminiClient(): GoogleGenAI {
+async function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new Error('GEMINI_API_KEY is not configured in the server environment.');
   }
+  const { GoogleGenAI } = await import('@google/genai');
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -309,7 +309,9 @@ function buildCatalogDocumentText(item: ContentCatalogItem): string {
   return `${item.title}. ${item.reference}. ${item.summary} Temas: ${item.tags.join(', ')}.`;
 }
 
-async function ensureCatalogEmbeddings(ai: GoogleGenAI): Promise<CatalogEmbeddingEntry[]> {
+type GeminiClient = Awaited<ReturnType<typeof getGeminiClient>>;
+
+async function ensureCatalogEmbeddings(ai: GeminiClient): Promise<CatalogEmbeddingEntry[]> {
   if (catalogCache) {
     return catalogCache;
   }
@@ -609,7 +611,7 @@ app.post('/api/semantic-search', async (req, res) => {
   }
 
   try {
-    const ai = getGeminiClient();
+    const ai = await getGeminiClient();
     const catalog = await ensureCatalogEmbeddings(ai);
 
     const parts: Array<string | { inlineData: { data: string; mimeType: string } }> = [];
