@@ -10,6 +10,7 @@ import {
   type ChannelId,
   type ContentCatalogItem,
 } from '../src/data/adevipContent.ts';
+import { searchCatalogLocally } from '../src/data/localSearch.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -261,10 +262,15 @@ function requireRestrictedAuth(req: Request, res: Response, next: NextFunction):
   next();
 }
 
-// Gemini client & semantic catalog cache
+// Gemini client & semantic catalog cache (optional)
+function hasUsableGeminiKey(): boolean {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+  return Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
+}
+
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new Error('GEMINI_API_KEY is not configured in the server environment.');
   }
   return new GoogleGenAI({
@@ -562,37 +568,47 @@ app.delete('/api/restricted/faith-decisions/:id', requireRestrictedAuth, async (
   res.json({ ok: true });
 });
 
-// Semantic & multimodal search
+// Semantic & multimodal search (uses Gemini when configured, local smart matcher otherwise)
 interface SemanticSearchBody {
   query?: string;
   mediaBase64?: string;
   mediaMimeType?: string;
+  mediaFileName?: string;
   topK?: number;
 }
 
 app.post('/api/semantic-search', async (req, res) => {
-  try {
-    const body = (req.body ?? {}) as SemanticSearchBody;
-    const queryText = typeof body.query === 'string' ? body.query.trim() : '';
-    const mediaBase64 = typeof body.mediaBase64 === 'string' ? body.mediaBase64.trim() : '';
-    const mediaMimeType = typeof body.mediaMimeType === 'string' ? body.mediaMimeType.trim() : '';
-    const topK = typeof body.topK === 'number' && body.topK > 0 && body.topK <= 9 ? body.topK : 4;
+  const body = (req.body ?? {}) as SemanticSearchBody;
+  const queryText = typeof body.query === 'string' ? body.query.trim() : '';
+  const mediaBase64 = typeof body.mediaBase64 === 'string' ? body.mediaBase64.trim() : '';
+  const mediaMimeType = typeof body.mediaMimeType === 'string' ? body.mediaMimeType.trim() : '';
+  const mediaFileName = typeof body.mediaFileName === 'string' ? body.mediaFileName.trim() : '';
+  const topK = typeof body.topK === 'number' && body.topK > 0 && body.topK <= 9 ? body.topK : 4;
 
-    if (!queryText && !mediaBase64) {
-      res.status(400).json({ error: 'Digite sua pergunta ou envie uma imagem/áudio para buscar.' });
+  if (!queryText && !mediaBase64) {
+    res.status(400).json({ error: 'Digite sua pergunta ou envie uma imagem/áudio para buscar.' });
+    return;
+  }
+
+  if (mediaBase64) {
+    const allowedMime = /^(image\/(png|jpeg|webp|gif)|audio\/(mpeg|mp3|wav|ogg|webm|mp4))$/i;
+    if (!allowedMime.test(mediaMimeType)) {
+      res.status(400).json({
+        error: 'Formato de mídia não suportado. Use imagem (PNG/JPG/WEBP) ou áudio (MP3/WAV/OGG).',
+      });
       return;
     }
+  }
 
-    if (mediaBase64) {
-      const allowedMime = /^(image\/(png|jpeg|webp|gif)|audio\/(mpeg|mp3|wav|ogg|webm|mp4))$/i;
-      if (!allowedMime.test(mediaMimeType)) {
-        res.status(400).json({
-          error: 'Formato de mídia não suportado. Use imagem (PNG/JPG/WEBP) ou áudio (MP3/WAV/OGG).',
-        });
-        return;
-      }
-    }
+  if (!hasUsableGeminiKey()) {
+    res.json({
+      model: 'local-pt-br',
+      results: searchCatalogLocally(queryText, topK, mediaFileName),
+    });
+    return;
+  }
 
+  try {
     const ai = getGeminiClient();
     const catalog = await ensureCatalogEmbeddings(ai);
 
@@ -616,7 +632,10 @@ app.post('/api/semantic-search', async (req, res) => {
 
     const queryVector = queryResult.embeddings?.[0]?.values;
     if (!queryVector || queryVector.length === 0) {
-      res.status(502).json({ error: 'Não foi possível gerar o vetor semântico para esta busca.' });
+      res.json({
+        model: 'local-pt-br',
+        results: searchCatalogLocally(queryText, topK, mediaFileName),
+      });
       return;
     }
 
@@ -633,10 +652,11 @@ app.post('/api/semantic-search', async (req, res) => {
       results: ranked,
     });
   } catch (err) {
-    console.error('Semantic search error:', err);
-    const message = err instanceof Error ? err.message : 'Erro interno ao processar busca semântica.';
-    const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
-    res.status(status).json({ error: message });
+    console.warn('Gemini search unavailable, using local search fallback:', err instanceof Error ? err.message : err);
+    res.json({
+      model: 'local-pt-br',
+      results: searchCatalogLocally(queryText, topK, mediaFileName),
+    });
   }
 });
 

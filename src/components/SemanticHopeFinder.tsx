@@ -39,6 +39,7 @@ export function SemanticHopeFinder({ onSelectResult, onTrackSearch }: SemanticHo
         query: searchQuery.trim(),
         mediaBase64: attachedMedia?.base64,
         mediaMimeType: attachedMedia?.mimeType,
+        mediaFileName: attachedMedia?.name,
         topK: 3,
       });
 

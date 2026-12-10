@@ -1,4 +1,5 @@
 import type { ChannelId, ContentCatalogItem } from '../data/adevipContent';
+import { searchCatalogLocally } from '../data/localSearch';
 import {
   recordPathwayClick as firestoreRecordClick,
   submitFaithDecision as firestoreSubmitFaithDecision,
@@ -116,22 +117,30 @@ export async function searchSemanticHope(input: {
   query: string;
   mediaBase64?: string;
   mediaMimeType?: string;
+  mediaFileName?: string;
   topK?: number;
 }): Promise<SemanticSearchResult[]> {
-  const { ok, data } = await fetchJsonSafe<{
-    results?: SemanticSearchResult[];
-    error?: string;
-  }>('/api/semantic-search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  });
+  try {
+    const { ok, data } = await fetchJsonSafe<{
+      results?: SemanticSearchResult[];
+      error?: string;
+    }>('/api/semantic-search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
 
-  if (!ok) {
-    throw new Error(data.error || 'Não foi possível buscar agora.');
+    if (ok && Array.isArray(data.results)) {
+      return data.results;
+    }
+    if (!ok && data.error) {
+      throw new Error(data.error);
+    }
+  } catch {
+    // Graceful client-side fallback when offline or serverless API is unavailable
   }
 
-  return Array.isArray(data.results) ? data.results : [];
+  return searchCatalogLocally(input.query, input.topK ?? 3, input.mediaFileName);
 }
 
 export async function submitPrayerRequest(input: {
