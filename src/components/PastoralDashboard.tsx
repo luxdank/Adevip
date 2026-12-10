@@ -29,16 +29,24 @@ const STATUS_LABELS: Record<PrayerStatus, string> = {
   contacted: 'Atendido',
 };
 
-const TOKEN_STORAGE_KEY = 'adevip_restricted_token';
-
-export function PastoralDashboard() {
-  const [token, setToken] = useState<string | null>(() => {
-    try {
-      return sessionStorage.getItem(TOKEN_STORAGE_KEY);
-    } catch {
-      return null;
-    }
+function formatDateBr(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
   });
+}
+
+interface PastoralDashboardProps {
+  token: string | null;
+  onTokenChange: (nextToken: string | null) => void;
+}
+
+export function PastoralDashboard({ token, onTokenChange }: PastoralDashboardProps) {
   const [accessPassword, setAccessPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [verifyingPassword, setVerifyingPassword] = useState(false);
@@ -53,16 +61,25 @@ export function PastoralDashboard() {
   const [statusFilter, setStatusFilter] = useState<'all' | PrayerStatus>('all');
 
   const handleLockPanel = useCallback(() => {
-    try {
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    } catch {
-      // Ignore storage restrictions
-    }
-    setToken(null);
+    onTokenChange(null);
     setMetrics([]);
     setRequests([]);
     setDecisions([]);
-  }, []);
+  }, [onTokenChange]);
+
+  const handleApiError = useCallback(
+    (err: unknown, fallbackMessage: string) => {
+      const status = (err as Error & { status?: number })?.status;
+      if (status === 401) {
+        handleLockPanel();
+        setPasswordError('Sessão expirada. Digite a senha novamente.');
+        return true;
+      }
+      setDataError(err instanceof Error && err.message ? err.message : fallbackMessage);
+      return false;
+    },
+    [handleLockPanel]
+  );
 
   const loadDashboard = useCallback(
     async (activeToken: string) => {
@@ -74,20 +91,12 @@ export function PastoralDashboard() {
         setRequests(data.prayerRequests);
         setDecisions(data.faithDecisions);
       } catch (err) {
-        const status = (err as Error & { status?: number })?.status;
-        if (status === 401) {
-          handleLockPanel();
-          setPasswordError('Sessão expirada. Digite a senha novamente.');
-          return;
-        }
-        setDataError(
-          err instanceof Error ? err.message : 'Erro ao carregar dados do Acesso Restrito.'
-        );
+        handleApiError(err, 'Erro ao carregar dados do Acesso Restrito.');
       } finally {
         setLoadingData(false);
       }
     },
-    [handleLockPanel]
+    [handleApiError]
   );
 
   useEffect(() => {
@@ -108,12 +117,7 @@ export function PastoralDashboard() {
     setVerifyingPassword(true);
     try {
       const issuedToken = await verifyRestrictedPassword(trimmed);
-      try {
-        sessionStorage.setItem(TOKEN_STORAGE_KEY, issuedToken);
-      } catch {
-        // Ignore storage restrictions
-      }
-      setToken(issuedToken);
+      onTokenChange(issuedToken);
       setAccessPassword('');
     } catch (err) {
       setPasswordError(err instanceof Error ? err.message : 'Senha incorreta.');
@@ -130,7 +134,7 @@ export function PastoralDashboard() {
         prev.map((item) => (item.id === id ? { ...item, status: nextStatus } : item))
       );
     } catch (err) {
-      setDataError(err instanceof Error ? err.message : 'Falha ao atualizar status.');
+      handleApiError(err, 'Falha ao atualizar status.');
     }
   }
 
@@ -140,7 +144,7 @@ export function PastoralDashboard() {
       await deletePrayerRequest(token, id);
       setRequests((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
-      setDataError(err instanceof Error ? err.message : 'Falha ao arquivar pedido.');
+      handleApiError(err, 'Falha ao arquivar pedido.');
     }
   }
 
@@ -152,7 +156,7 @@ export function PastoralDashboard() {
         prev.map((item) => (item.id === id ? { ...item, status: nextStatus } : item))
       );
     } catch (err) {
-      setDataError(err instanceof Error ? err.message : 'Falha ao atualizar cadastro.');
+      handleApiError(err, 'Falha ao atualizar cadastro.');
     }
   }
 
@@ -162,7 +166,7 @@ export function PastoralDashboard() {
       await deleteFaithDecision(token, id);
       setDecisions((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
-      setDataError(err instanceof Error ? err.message : 'Falha ao arquivar cadastro.');
+      handleApiError(err, 'Falha ao arquivar cadastro.');
     }
   }
 
@@ -340,14 +344,7 @@ export function PastoralDashboard() {
                   <span>
                     <strong className="text-[#181816]">{dec.name}</strong> · Bairro:{' '}
                     {dec.neighborhood} · {dec.status === 'new' ? 'Novo' : 'Contatado'}
-                    {dec.createdAt
-                      ? ` · ${new Date(dec.createdAt).toLocaleDateString('pt-BR', {
-                          day: '2-digit',
-                          month: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}`
-                      : ''}
+                    {formatDateBr(dec.createdAt) ? ` · ${formatDateBr(dec.createdAt)}` : ''}
                   </span>
                   <span className="font-mono-tabular text-[#1B4D3E] font-medium">
                     {dec.whatsapp}
@@ -415,14 +412,7 @@ export function PastoralDashboard() {
                   <span>
                     <strong className="text-[#181816]">{req.displayName}</strong> ·{' '}
                     {STATUS_LABELS[req.status]}
-                    {req.createdAt
-                      ? ` · ${new Date(req.createdAt).toLocaleDateString('pt-BR', {
-                          day: '2-digit',
-                          month: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}`
-                      : ''}
+                    {formatDateBr(req.createdAt) ? ` · ${formatDateBr(req.createdAt)}` : ''}
                   </span>
                 </div>
                 <p className="text-xs text-[#2D2B28] leading-relaxed whitespace-pre-wrap">

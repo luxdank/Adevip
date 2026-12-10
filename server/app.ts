@@ -11,6 +11,7 @@ import {
 import { searchCatalogLocally } from '../src/data/localSearch.ts';
 
 export const app = express();
+app.set('trust proxy', 1);
 
 // Guard against Vercel pre-parsing req.body before Express middleware runs
 const jsonParser = express.json({ limit: '10mb' });
@@ -134,7 +135,7 @@ function writeLocalStore(data: StoreData): void {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      const tempFile = `${storeFile}.tmp`;
+      const tempFile = `${storeFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
       fs.writeFileSync(tempFile, JSON.stringify(data, null, 2), 'utf-8');
       fs.renameSync(tempFile, storeFile);
       return;
@@ -151,9 +152,14 @@ async function readStore(): Promise<StoreData> {
         headers: { Authorization: `Bearer ${KV_TOKEN}` },
       });
       if (res.ok) {
-        const payload = (await res.json()) as { result?: string | null };
+        const payload = (await res.json()) as { result?: unknown };
         if (typeof payload.result === 'string' && payload.result) {
-          return normalizeStore(JSON.parse(payload.result) as Partial<StoreData>);
+          const parsed = JSON.parse(payload.result) as unknown;
+          const inner = typeof parsed === 'string' ? (JSON.parse(parsed) as Partial<StoreData>) : (parsed as Partial<StoreData>);
+          return normalizeStore(inner);
+        }
+        if (payload.result && typeof payload.result === 'object') {
+          return normalizeStore(payload.result as Partial<StoreData>);
         }
         return emptyStore();
       }
@@ -168,13 +174,13 @@ async function writeStore(data: StoreData): Promise<void> {
   if (KV_URL && KV_TOKEN) {
     try {
       const serialized = JSON.stringify(data);
-      const res = await fetch(`${KV_URL.replace(/\/$/, '')}/set/${encodeURIComponent(KV_STORE_KEY)}`, {
+      const res = await fetch(KV_URL.replace(/\/$/, ''), {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${KV_TOKEN}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(serialized),
+        body: JSON.stringify(['SET', KV_STORE_KEY, serialized]),
       });
       if (res.ok) {
         return;
@@ -184,6 +190,21 @@ async function writeStore(data: StoreData): Promise<void> {
     }
   }
   writeLocalStore(data);
+}
+
+// Serialize concurrent read-modify-write mutations within the process
+let storeMutex: Promise<void> = Promise.resolve();
+
+function withStoreLock<T>(fn: (store: StoreData) => Promise<T> | T): Promise<T> {
+  const run = storeMutex.then(async () => {
+    const store = await readStore();
+    return await fn(store);
+  });
+  storeMutex = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
 }
 
 // Restricted Access Auth (SHA-256 password check + deterministic/env HMAC-SHA256 bearer token)
@@ -196,18 +217,43 @@ function getExpectedPasswordHex(): string {
     : DEFAULT_RESTRICTED_HASH;
 }
 
+const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+
 function getTokenSigningSecret(): string {
   if (process.env.SESSION_SECRET) {
     return process.env.SESSION_SECRET;
   }
-  return crypto
-    .createHmac('sha256', 'adevip-2027-restricted-session')
-    .update(getExpectedPasswordHex())
-    .digest('hex');
+  if (process.env.VERCEL === '1') {
+    const deploySalt =
+      process.env.VERCEL_DEPLOYMENT_ID ||
+      process.env.VERCEL_GIT_COMMIT_SHA ||
+      process.env.VERCEL_PROJECT_ID ||
+      'vercel-deployment';
+    return crypto
+      .createHmac('sha256', deploySalt)
+      .update(getExpectedPasswordHex())
+      .digest('hex');
+  }
+  if (process.env.RESTRICTED_ACCESS_PASSWORD) {
+    return crypto
+      .createHmac('sha256', EPHEMERAL_FALLBACK_SECRET)
+      .update(getExpectedPasswordHex())
+      .digest('hex');
+  }
+  return EPHEMERAL_FALLBACK_SECRET;
 }
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const failedAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function pruneFailedAttempts(now: number): void {
+  if (failedAttempts.size < 250) return;
+  for (const [ip, entry] of failedAttempts.entries()) {
+    if (now >= entry.resetAt) {
+      failedAttempts.delete(ip);
+    }
+  }
+}
 
 function signRestrictedToken(): string {
   const payload = Buffer.from(
@@ -355,15 +401,16 @@ app.post('/api/clicks', async (req, res) => {
   }
 
   const typedId = channelId as ChannelId;
-  const store = await readStore();
-  const prev = store.clickMetrics[typedId];
-  store.clickMetrics[typedId] = {
-    channelId: typedId,
-    label: CHANNEL_LABELS[typedId],
-    count: (prev?.count ?? 0) + 1,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeStore(store);
+  await withStoreLock(async (store) => {
+    const prev = store.clickMetrics[typedId];
+    store.clickMetrics[typedId] = {
+      channelId: typedId,
+      label: CHANNEL_LABELS[typedId],
+      count: (prev?.count ?? 0) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeStore(store);
+  });
   res.json({ ok: true });
 });
 
@@ -389,16 +436,17 @@ app.post('/api/prayer-requests', async (req, res) => {
   }
 
   const id = `pr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-  const store = await readStore();
-  store.prayerRequests.unshift({
-    id,
-    displayName,
-    message,
-    status: 'new',
-    consentAccepted: true,
-    createdAt: new Date().toISOString(),
+  await withStoreLock(async (store) => {
+    store.prayerRequests.unshift({
+      id,
+      displayName,
+      message,
+      status: 'new',
+      consentAccepted: true,
+      createdAt: new Date().toISOString(),
+    });
+    await writeStore(store);
   });
-  await writeStore(store);
   res.status(201).json({ id });
 });
 
@@ -429,17 +477,18 @@ app.post('/api/faith-decisions', async (req, res) => {
   }
 
   const id = `fd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-  const store = await readStore();
-  store.faithDecisions.unshift({
-    id,
-    name,
-    whatsapp,
-    neighborhood,
-    status: 'new',
-    consentAccepted: true,
-    createdAt: new Date().toISOString(),
+  await withStoreLock(async (store) => {
+    store.faithDecisions.unshift({
+      id,
+      name,
+      whatsapp,
+      neighborhood,
+      status: 'new',
+      consentAccepted: true,
+      createdAt: new Date().toISOString(),
+    });
+    await writeStore(store);
   });
-  await writeStore(store);
   res.status(201).json({ id });
 });
 
@@ -447,6 +496,7 @@ app.post('/api/faith-decisions', async (req, res) => {
 app.post('/api/restricted/verify', (req, res) => {
   const clientIp = req.ip || 'unknown';
   const now = Date.now();
+  pruneFailedAttempts(now);
   const record = failedAttempts.get(clientIp);
   if (record && now < record.resetAt && record.count >= 10) {
     res.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos.' });
@@ -503,65 +553,89 @@ app.get('/api/restricted/dashboard', requireRestrictedAuth, async (_req, res) =>
 
 app.patch('/api/restricted/prayer-requests/:id', requireRestrictedAuth, async (req, res) => {
   const id = req.params.id;
+  if (!/^[\w-]{1,128}$/.test(id)) {
+    res.status(400).json({ error: 'Identificador inválido.' });
+    return;
+  }
   const status = req.body?.status;
   if (status !== 'new' && status !== 'praying' && status !== 'contacted') {
     res.status(400).json({ error: 'Status inválido.' });
     return;
   }
 
-  const store = await readStore();
-  const idx = store.prayerRequests.findIndex((item) => item.id === id);
-  if (idx === -1) {
+  const found = await withStoreLock(async (store) => {
+    const idx = store.prayerRequests.findIndex((item) => item.id === id);
+    if (idx === -1) return false;
+    store.prayerRequests[idx] = {
+      ...store.prayerRequests[idx],
+      status,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeStore(store);
+    return true;
+  });
+
+  if (!found) {
     res.status(404).json({ error: 'Pedido não encontrado.' });
     return;
   }
-
-  store.prayerRequests[idx] = {
-    ...store.prayerRequests[idx],
-    status,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeStore(store);
   res.json({ ok: true });
 });
 
 app.delete('/api/restricted/prayer-requests/:id', requireRestrictedAuth, async (req, res) => {
   const id = req.params.id;
-  const store = await readStore();
-  store.prayerRequests = store.prayerRequests.filter((item) => item.id !== id);
-  await writeStore(store);
+  if (!/^[\w-]{1,128}$/.test(id)) {
+    res.status(400).json({ error: 'Identificador inválido.' });
+    return;
+  }
+  await withStoreLock(async (store) => {
+    store.prayerRequests = store.prayerRequests.filter((item) => item.id !== id);
+    await writeStore(store);
+  });
   res.json({ ok: true });
 });
 
 app.patch('/api/restricted/faith-decisions/:id', requireRestrictedAuth, async (req, res) => {
   const id = req.params.id;
+  if (!/^[\w-]{1,128}$/.test(id)) {
+    res.status(400).json({ error: 'Identificador inválido.' });
+    return;
+  }
   const status = req.body?.status;
   if (status !== 'new' && status !== 'contacted') {
     res.status(400).json({ error: 'Status inválido.' });
     return;
   }
 
-  const store = await readStore();
-  const idx = store.faithDecisions.findIndex((item) => item.id === id);
-  if (idx === -1) {
+  const found = await withStoreLock(async (store) => {
+    const idx = store.faithDecisions.findIndex((item) => item.id === id);
+    if (idx === -1) return false;
+    store.faithDecisions[idx] = {
+      ...store.faithDecisions[idx],
+      status,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeStore(store);
+    return true;
+  });
+
+  if (!found) {
     res.status(404).json({ error: 'Cadastro não encontrado.' });
     return;
   }
-
-  store.faithDecisions[idx] = {
-    ...store.faithDecisions[idx],
-    status,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeStore(store);
   res.json({ ok: true });
 });
 
 app.delete('/api/restricted/faith-decisions/:id', requireRestrictedAuth, async (req, res) => {
   const id = req.params.id;
-  const store = await readStore();
-  store.faithDecisions = store.faithDecisions.filter((item) => item.id !== id);
-  await writeStore(store);
+  if (!/^[\w-]{1,128}$/.test(id)) {
+    res.status(400).json({ error: 'Identificador inválido.' });
+    return;
+  }
+  await withStoreLock(async (store) => {
+    store.faithDecisions = store.faithDecisions.filter((item) => item.id !== id);
+    await writeStore(store);
+  });
   res.json({ ok: true });
 });
 
@@ -588,10 +662,11 @@ app.post('/api/semantic-search', async (req, res) => {
   }
 
   if (mediaBase64) {
-    const allowedMime = /^(image\/(png|jpeg|webp|gif)|audio\/(mpeg|mp3|wav|ogg|webm|mp4))$/i;
+    const allowedMime =
+      /^(image\/(png|jpeg|webp|gif)|audio\/(mpeg|mp3|wav|ogg|webm|mp4|x-m4a|m4a|aac))$/i;
     if (!allowedMime.test(mediaMimeType)) {
       res.status(400).json({
-        error: 'Formato de mídia não suportado. Use imagem (PNG/JPG/WEBP) ou áudio (MP3/WAV/OGG).',
+        error: 'Formato de mídia não suportado. Use imagem (PNG/JPG/WEBP) ou áudio (MP3/WAV/OGG/M4A).',
       });
       return;
     }

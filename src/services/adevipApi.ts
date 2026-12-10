@@ -223,6 +223,12 @@ export async function verifyRestrictedPassword(password: string): Promise<string
   return data.token;
 }
 
+function createApiError(message: string, status: number): Error & { status?: number } {
+  const err = new Error(message) as Error & { status?: number };
+  err.status = status;
+  return err;
+}
+
 export async function fetchRestrictedDashboard(token: string): Promise<RestrictedDashboardData> {
   const { ok, status, data } = await fetchJsonSafe<RestrictedDashboardData & { error?: string }>(
     '/api/restricted/dashboard',
@@ -231,11 +237,7 @@ export async function fetchRestrictedDashboard(token: string): Promise<Restricte
     }
   );
   if (!ok) {
-    const err = new Error(data.error || 'Erro ao carregar dados do Acesso Restrito.') as Error & {
-      status?: number;
-    };
-    err.status = status;
-    throw err;
+    throw createApiError(data.error || 'Erro ao carregar dados do Acesso Restrito.', status);
   }
   return {
     metrics: data.metrics ?? [],
@@ -249,7 +251,7 @@ export async function updatePrayerRequestStatus(
   id: string,
   status: PrayerStatus
 ): Promise<void> {
-  const { ok, data } = await fetchJsonSafe<{ error?: string }>(
+  const { ok, status: httpStatus, data } = await fetchJsonSafe<{ error?: string }>(
     `/api/restricted/prayer-requests/${encodeURIComponent(id)}`,
     {
       method: 'PATCH',
@@ -262,12 +264,12 @@ export async function updatePrayerRequestStatus(
     0
   );
   if (!ok) {
-    throw new Error(data.error || 'Erro ao atualizar pedido.');
+    throw createApiError(data.error || 'Erro ao atualizar pedido.', httpStatus);
   }
 }
 
 export async function deletePrayerRequest(token: string, id: string): Promise<void> {
-  const { ok, data } = await fetchJsonSafe<{ error?: string }>(
+  const { ok, status: httpStatus, data } = await fetchJsonSafe<{ error?: string }>(
     `/api/restricted/prayer-requests/${encodeURIComponent(id)}`,
     {
       method: 'DELETE',
@@ -276,7 +278,7 @@ export async function deletePrayerRequest(token: string, id: string): Promise<vo
     0
   );
   if (!ok) {
-    throw new Error(data.error || 'Erro ao arquivar pedido.');
+    throw createApiError(data.error || 'Erro ao arquivar pedido.', httpStatus);
   }
 }
 
@@ -285,7 +287,7 @@ export async function updateFaithDecisionStatus(
   id: string,
   status: FaithDecisionStatus
 ): Promise<void> {
-  const { ok, data } = await fetchJsonSafe<{ error?: string }>(
+  const { ok, status: httpStatus, data } = await fetchJsonSafe<{ error?: string }>(
     `/api/restricted/faith-decisions/${encodeURIComponent(id)}`,
     {
       method: 'PATCH',
@@ -298,12 +300,12 @@ export async function updateFaithDecisionStatus(
     0
   );
   if (!ok) {
-    throw new Error(data.error || 'Erro ao atualizar cadastro.');
+    throw createApiError(data.error || 'Erro ao atualizar cadastro.', httpStatus);
   }
 }
 
 export async function deleteFaithDecision(token: string, id: string): Promise<void> {
-  const { ok, data } = await fetchJsonSafe<{ error?: string }>(
+  const { ok, status: httpStatus, data } = await fetchJsonSafe<{ error?: string }>(
     `/api/restricted/faith-decisions/${encodeURIComponent(id)}`,
     {
       method: 'DELETE',
@@ -312,6 +314,6 @@ export async function deleteFaithDecision(token: string, id: string): Promise<vo
     0
   );
   if (!ok) {
-    throw new Error(data.error || 'Erro ao arquivar cadastro.');
+    throw createApiError(data.error || 'Erro ao arquivar cadastro.', httpStatus);
   }
 }

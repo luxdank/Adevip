@@ -36,6 +36,7 @@ const PATHWAY_ICONS: Partial<Record<ChannelId, typeof BookOpen>> = {
 export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [avatarError, setAvatarError] = useState(false);
+  const [restrictedToken, setRestrictedToken] = useState<string | null>(null);
 
   function handleTrackChannel(channel: ChannelId) {
     void recordPathwayClick(channel);
@@ -284,7 +285,7 @@ export default function App() {
         title="Acesso Restrito"
         onClose={() => setActiveModal(null)}
       >
-        <PastoralDashboard />
+        <PastoralDashboard token={restrictedToken} onTokenChange={setRestrictedToken} />
       </BioSheetModal>
     </div>
   );

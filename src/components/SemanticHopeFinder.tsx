@@ -54,6 +54,7 @@ export function SemanticHopeFinder({ onSelectResult, onTrackSearch }: SemanticHo
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     if (file.size > 6 * 1024 * 1024) {
@@ -71,6 +72,9 @@ export function SemanticHopeFinder({ onSelectResult, onTrackSearch }: SemanticHo
         base64,
       });
       setError(null);
+    };
+    reader.onerror = () => {
+      setError('Não foi possível ler o arquivo selecionado.');
     };
     reader.readAsDataURL(file);
   }
@@ -102,7 +106,7 @@ export function SemanticHopeFinder({ onSelectResult, onTrackSearch }: SemanticHo
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/mp3,audio/wav,audio/ogg"
+          accept="image/png,image/jpeg,image/webp,image/gif,audio/mpeg,audio/mp3,audio/wav,audio/ogg,audio/webm,audio/mp4,audio/x-m4a,audio/aac"
           onChange={handleFileChange}
           className="hidden"
           aria-label="Anexar imagem ou áudio"

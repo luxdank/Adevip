@@ -66,9 +66,9 @@ export function GospelWalkthrough({
       setConsentAccepted(false);
     } catch (err) {
       setError(
-        err instanceof Error
-          ? 'Não foi possível enviar seu cadastro agora. Tente novamente.'
-          : 'Erro ao enviar cadastro.'
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível enviar seu cadastro agora. Tente novamente.'
       );
     } finally {
       setSubmitting(false);
