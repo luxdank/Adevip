@@ -4,7 +4,6 @@ import express from "express";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { fileURLToPath } from "url";
 
 // src/data/adevipContent.ts
 var ADEVIP_LINKS = {
@@ -261,9 +260,6 @@ function searchCatalogLocally(queryText, topK = 3, mediaFileName) {
 }
 
 // server/app.ts
-var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
-var PROJECT_ROOT = path.resolve(__dirname, "..");
 var app = express();
 var jsonParser = express.json({ limit: "10mb" });
 app.use((req, res, next) => {
@@ -310,7 +306,7 @@ function normalizeStore(parsed) {
 var KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || "";
 var KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || "";
 var KV_STORE_KEY = "adevip:2027:store";
-var LOCAL_DATA_DIR = path.resolve(PROJECT_ROOT, "data");
+var LOCAL_DATA_DIR = path.resolve(process.cwd(), "data");
 var TMP_DATA_DIR = path.join(os.tmpdir(), "adevip-2027-data");
 function getWritableStorePath() {
   if (process.env.VERCEL === "1") {

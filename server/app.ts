@@ -3,17 +3,12 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import {
   ADEVIP_KNOWLEDGE_CATALOG,
   type ChannelId,
   type ContentCatalogItem,
 } from '../src/data/adevipContent.ts';
 import { searchCatalogLocally } from '../src/data/localSearch.ts';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 export const app = express();
 
@@ -108,7 +103,7 @@ const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL
 const KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
 const KV_STORE_KEY = 'adevip:2027:store';
 
-const LOCAL_DATA_DIR = path.resolve(PROJECT_ROOT, 'data');
+const LOCAL_DATA_DIR = path.resolve(process.cwd(), 'data');
 const TMP_DATA_DIR = path.join(os.tmpdir(), 'adevip-2027-data');
 
 function getWritableStorePath(): string {
